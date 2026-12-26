@@ -114,6 +114,10 @@ MOVEMENT_GAP = 8
 # movement-to-movement.
 TITLE_GAP = 15
 
+# Least distance between the last line of one section and the first line of
+# the next (measured center to center), so the divider never touches text.
+MIN_SECTION_GAP = 110
+
 
 def _line_height(font):
     # Different font families have very different ascent/descent proportions
@@ -327,6 +331,20 @@ def generate_image(wod_data):
         return span
 
     final_content_heights = [_section_span(titles[i], w["movements"]) for i, w in enumerate(workouts)]
+
+    # A tall day can fit its sections individually yet leave no room between
+    # them; step the font down until the divider has space.
+    while (
+        num_workouts > 1
+        and uniform_font_size > 20
+        and available_height - sum(final_content_heights) < MIN_SECTION_GAP * (num_workouts + 1)
+    ):
+        uniform_font_size -= 2
+        movement_font = _load_font(uniform_font_size)
+        line_height = _line_height(movement_font)
+        section_title_font = _load_font(uniform_font_size + TITLE_SIZE_OFFSET)
+        header_line_height = _line_height(section_title_font)
+        final_content_heights = [_section_span(titles[i], w["movements"]) for i, w in enumerate(workouts)]
 
     total_content_height = sum(final_content_heights)
     gap = max((available_height - total_content_height) // (num_workouts + 1), 0)

@@ -28,9 +28,30 @@ _AMRAP = re.compile(
 # ("Rest as needed between sets.", "Rest 1:30 between sets.") -- match the
 # shape rather than one exact phrase so any of them get dropped.
 _IGNORED_LINES = re.compile(
-    r"^(?:use the heaviest weight you can for each set|rest\s+.*\bbetween sets)\.?$",
+    r"^(?:use the heaviest weight you can for each set|rest\s+.*\bbetween sets"
+    r"|only (?:include|log) the heaviest\b.*\bsets prior to it)\.?$",
     re.IGNORECASE,
 )
+
+# "For each AMRAP, restart from 0." / "For each cycle restart the AMRAP." --
+# scoring housekeeping, not part of the workout. Deliberately narrow so that a
+# line such as "start where you left off", which changes the workout, survives.
+_RESTART_NOTE = re.compile(
+    r"^(?:for each (?:amrap|cycle),?\s+(?:restart the amrap|(?:restart|start back|start over)(?: (?:at|from) (?:0|zero))?)"
+    r"|(?:(?:your\s+)?(?:score|reps|count)\s+)?(?:restarts?|starts? (?:back|over))(?: (?:at|from) (?:0|zero))?"
+    r" (?:for|on|with) each (?:amrap|cycle))\.?$",
+    re.IGNORECASE,
+)
+
+# "Record your best Squat Snatch 1 rep max lift." -- BTWB's logging
+# instruction stands in for the whole strength piece on a max-out day. Rebuild
+# it as the lift followed by the scheme, like any other weightlifting entry.
+_REP_MAX = re.compile(
+    r"^(?:record|log) your best\s+(.+?)\s+(\d+)\s*rep max(?: lift)?\.?$",
+    re.IGNORECASE,
+)
+
+_BUY_IN_WORDS = re.compile(r"\b(?:buy[\s-]?in|cash[\s-]?out)\b", re.IGNORECASE)
 
 # "Overhead Squat 3-3-3-3-3" -> ["Overhead Squat", "3-3-3-3-3"] -- a
 # weightlifting scheme is really two distinct pieces of information (the
@@ -137,12 +158,47 @@ def _clean_movement_line(line):
     return line.strip().strip(",").strip()
 
 
+def _label_buy_in_and_cash_out(lines):
+    """
+    A workout in three parts, split by BTWB's "-- then --" separators, whose
+    first and last parts are each a single movement is a buy-in, the main
+    work, and a cashout. BTWB has no notion of either, and without labels the
+    cashout reads as one more movement of the middle part's rounds.
+    """
+    parts = [[]]
+    for line in lines:
+        if _SEPARATOR_LINE.match(line):
+            parts.append([])
+        else:
+            parts[-1].append(line)
+    if len(parts) != 3 or any(_BUY_IN_WORDS.search(line) for line in lines):
+        return lines
+
+    first, middle, last = parts
+    time_cap = [line for line in last if line.lower().startswith("time cap")]
+    last = [line for line in last if line not in time_cap]
+    if len(first) == 0 or len(last) != 1 or len(middle) < 2:
+        return lines
+
+    headers, buy_in, cash_out = first[:-1], first[-1], last[0]
+    if not all(line.endswith(":") for line in headers):
+        return lines
+    if any(line.endswith(":") or line.lower().startswith("rest") for line in (buy_in, cash_out)):
+        return lines
+
+    return headers + ["Buy-In:", buy_in] + middle + ["Cashout:", cash_out] + time_cap
+
+
 def _movements_from_description(description):
+    lines = [
+        line
+        for line in (raw_line.strip() for raw_line in description.split("\n"))
+        if line and not _IGNORED_LINES.match(line) and not _RESTART_NOTE.match(line)
+    ]
     movements = []
     complex_sets = []
-    for raw_line in description.split("\n"):
-        line = raw_line.strip()
-        if not line or _SEPARATOR_LINE.match(line) or _IGNORED_LINES.match(line):
+    for line in _label_buy_in_and_cash_out(lines):
+        if _SEPARATOR_LINE.match(line):
             continue
         cleaned = _clean_movement_line(line)
         if not cleaned:
@@ -154,8 +210,12 @@ def _movements_from_description(description):
         if complex_sets:
             movements.extend(_collapse_complex(complex_sets))
             complex_sets = []
+        rep_max_match = _REP_MAX.match(cleaned)
         lift_match = _LIFT_SCHEME.match(cleaned)
-        if lift_match:
+        if rep_max_match:
+            movements.append(rep_max_match.group(1))
+            movements.append(f"{rep_max_match.group(2)} Rep Max")
+        elif lift_match:
             movements.append(lift_match.group(1).strip())
             movements.append(lift_match.group(2).strip())
         else:
