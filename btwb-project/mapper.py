@@ -83,6 +83,31 @@ def _seconds_as_clock(total_seconds):
     return f"{minutes}:{seconds:02d}" if minutes else f":{seconds:02d}"
 
 
+# "1x [ 2 Strict Press + 3 Push Press + 4 Push Jerks ]" -- BTWB writes a
+# complex as one of these per set, so four sets repeat the whole thing four
+# times. The group captures are the per-set repeat count and the contents.
+_COMPLEX_SET = re.compile(r"^(\d+)\s*x\s*\[\s*(.+?)\s*\]$", re.IGNORECASE)
+
+
+def _collapse_complex(sets):
+    """
+    sets is a list of (repeats, contents) for consecutive complex lines. When
+    every set is the same, say how many sets once and list one movement per
+    line; when they differ, keep one line per set so no reps are lost.
+    """
+    if len(set(sets)) == 1:
+        repeats, contents = sets[0]
+        times = f"{repeats}x " if repeats != "1" else ""
+        if len(sets) > 1:
+            header = f"{len(sets)} sets of {times}the complex:"
+        else:
+            header = f"{times}complex:"
+        return [header] + [_clean_movement_line(part) for part in re.split(r"\s+\+\s+", contents)]
+    return ["Complex:"] + [
+        contents if repeats == "1" else f"{repeats}x {contents}" for repeats, contents in sets
+    ]
+
+
 def _clean_movement_line(line):
     line = line.strip()
     amrap_match = _AMRAP.match(line)
@@ -114,6 +139,7 @@ def _clean_movement_line(line):
 
 def _movements_from_description(description):
     movements = []
+    complex_sets = []
     for raw_line in description.split("\n"):
         line = raw_line.strip()
         if not line or _SEPARATOR_LINE.match(line) or _IGNORED_LINES.match(line):
@@ -121,12 +147,21 @@ def _movements_from_description(description):
         cleaned = _clean_movement_line(line)
         if not cleaned:
             continue
+        complex_match = _COMPLEX_SET.match(cleaned)
+        if complex_match:
+            complex_sets.append(complex_match.groups())
+            continue
+        if complex_sets:
+            movements.extend(_collapse_complex(complex_sets))
+            complex_sets = []
         lift_match = _LIFT_SCHEME.match(cleaned)
         if lift_match:
             movements.append(lift_match.group(1).strip())
             movements.append(lift_match.group(2).strip())
         else:
             movements.append(cleaned)
+    if complex_sets:
+        movements.extend(_collapse_complex(complex_sets))
     return movements
 
 
