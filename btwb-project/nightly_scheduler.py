@@ -6,6 +6,7 @@ DST changes without ever needing the cron schedule itself edited.
 """
 import logging
 import os
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,14 @@ logger = logging.getLogger(__name__)
 
 APP_BASE_URL = os.environ.get("APP_BASE_URL", "https://btwb-project-1.onrender.com")
 TIMEZONE = ZoneInfo("America/New_York")
+
+# Render can answer 429 (or 502/503) for a sleeping free-tier service instead
+# of holding the request while it wakes. Those replies don't come from the app,
+# so asking again is safe. Eight tries a minute apart keeps the run short of
+# the next 10-minute tick.
+RETRY_STATUSES = {429, 502, 503}
+MAX_ATTEMPTS = 8
+RETRY_DELAY_SECONDS = 60
 
 
 def in_trigger_window(now_local):
@@ -31,6 +40,27 @@ def in_trigger_window(now_local):
     return window_start <= now_local < window_end
 
 
+def request_poster(date_str):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            # Render's free tier can take 30-50s to wake from idle; give it room.
+            response = requests.get(f"{APP_BASE_URL}/prepare_post", params={"date": date_str}, timeout=120)
+        except requests.exceptions.ConnectionError as error:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            problem = str(error)
+        else:
+            if response.status_code not in RETRY_STATUSES or attempt == MAX_ATTEMPTS:
+                response.raise_for_status()
+                return response
+            problem = f"HTTP {response.status_code}"
+
+        logger.warning(
+            "Attempt %d/%d failed (%s), retrying in %ds", attempt, MAX_ATTEMPTS, problem, RETRY_DELAY_SECONDS
+        )
+        time.sleep(RETRY_DELAY_SECONDS)
+
+
 def main():
     now_local = datetime.now(TIMEZONE)
     logger.info("Nightly check running at %s (America/New_York)", now_local.isoformat())
@@ -42,9 +72,7 @@ def main():
     tomorrow = (now_local + timedelta(days=1)).strftime("%Y-%m-%d")
     logger.info("Within trigger window, requesting poster for %s", tomorrow)
 
-    # Render's free tier can take 30-50s to wake from idle; give it room.
-    response = requests.get(f"{APP_BASE_URL}/prepare_post", params={"date": tomorrow}, timeout=120)
-    response.raise_for_status()
+    response = request_poster(tomorrow)
     logger.info("Poster prepared and approval email sent for %s: %s", tomorrow, response.json())
 
 
