@@ -34,8 +34,8 @@ _IGNORED_LINES = re.compile(
 )
 
 # "For each AMRAP, restart from 0." / "For each cycle restart the AMRAP." --
-# scoring housekeeping, not part of the workout. Deliberately narrow so that a
-# line such as "start where you left off", which changes the workout, survives.
+# scoring housekeeping, not part of the workout. Catches the forms written
+# without a full stop, which _drop_instructions would let through.
 _RESTART_NOTE = re.compile(
     r"^(?:for each (?:amrap|cycle),?\s+(?:restart the amrap|(?:restart|start back|start over)(?: (?:at|from) (?:0|zero))?)"
     r"|(?:(?:your\s+)?(?:score|reps|count)\s+)?(?:restarts?|starts? (?:back|over))(?: (?:at|from) (?:0|zero))?"
@@ -48,6 +48,13 @@ _RESTART_NOTE = re.compile(
 # it as the lift followed by the scheme, like any other weightlifting entry.
 _REP_MAX = re.compile(
     r"^(?:record|log) your best\s+(.+?)\s+(\d+)\s*rep max(?: lift)?\.?$",
+    re.IGNORECASE,
+)
+
+# How a sentence has to start to count as format rather than instruction.
+_FORMAT_SENTENCE = re.compile(
+    r"^(?:\d|rest\b|time cap\b|every\b|emom\b|amrap\b|tabata\b"
+    r"|for (?:time|max|total|load|reps|quality|calories)\b)",
     re.IGNORECASE,
 )
 
@@ -158,6 +165,28 @@ def _clean_movement_line(line):
     return line.strip().strip(",").strip()
 
 
+def _drop_instructions(lines):
+    """
+    The poster shows movements and format, not how the workout runs. BTWB's
+    movement and scheme lines don't end in a full stop, so a line that does is
+    a sentence (joined to any lines before it that ended in a comma). Keep it
+    only if it reads as format, such as a rest period.
+    """
+    kept, carried = [], []
+    for line in lines:
+        if line.endswith(","):
+            carried.append(line)
+        elif line.endswith("."):
+            sentence = " ".join(carried + [line])
+            carried = []
+            if _FORMAT_SENTENCE.match(sentence) or _REP_MAX.match(sentence):
+                kept.append(sentence)
+        else:
+            kept.extend(carried + [line])
+            carried = []
+    return kept + carried
+
+
 def _label_buy_in_and_cash_out(lines):
     """
     A workout in three parts, split by BTWB's "-- then --" separators, whose
@@ -197,7 +226,7 @@ def _movements_from_description(description):
     ]
     movements = []
     complex_sets = []
-    for line in _label_buy_in_and_cash_out(lines):
+    for line in _label_buy_in_and_cash_out(_drop_instructions(lines)):
         if _SEPARATOR_LINE.match(line):
             continue
         cleaned = _clean_movement_line(line)
